@@ -1,0 +1,193 @@
+# -*- coding: utf-8 -*-
+# Enterprise Credit Risk Model with Visualization (RandomForest)
+
+import os
+import warnings
+warnings.filterwarnings("ignore")
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.impute import SimpleImputer
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import (
+    classification_report,
+    confusion_matrix,
+    roc_auc_score,
+    RocCurveDisplay
+)
+
+# -------------------------------------------------
+# 1. CONFIG
+# -------------------------------------------------
+DATA_PATH = "C:/Users/anike/Desktop/credit_risk_dataset.csv"
+TARGET_COLUMN = None        # set manually if you know it (e.g., "default")
+TEST_SIZE = 0.20
+RANDOM_STATE = 42
+
+# -------------------------------------------------
+# 2. LOAD DATA SAFELY
+# -------------------------------------------------
+def load_csv_safe(path):
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"File not found: {path}")
+    for enc in ("utf-8", "latin1", "cp1252"):
+        try:
+            return pd.read_csv(path, encoding=enc)
+        except Exception:
+            continue
+    raise RuntimeError("Unable to read CSV. Re-save file as UTF-8.")
+
+print("Loading dataset...")
+df = load_csv_safe(DATA_PATH)
+print("Dataset shape:", df.shape)
+
+# -------------------------------------------------
+# 3. DETECT TARGET COLUMN
+# -------------------------------------------------
+def detect_binary_target(df):
+    candidates = ["default", "default_ind", "loan_status", "target", "is_default"]
+    for c in candidates:
+        if c in df.columns:
+            return c
+    for col in df.columns:
+        vals = df[col].dropna().unique()
+        if set(map(str, vals)).issubset({"0", "1"}):
+            return col
+    return None
+
+if TARGET_COLUMN and TARGET_COLUMN in df.columns:
+    target_col = TARGET_COLUMN
+else:
+    target_col = detect_binary_target(df)
+
+if target_col is None:
+    raise SystemExit("❌ No binary target column found. Set TARGET_COLUMN manually.")
+
+print("Using target column:", target_col)
+
+# -------------------------------------------------
+# 4. PREPARE FEATURES & TARGET
+# -------------------------------------------------
+y = df[target_col].astype(int)
+X = df.drop(columns=[target_col])
+
+# Drop ID columns if present
+for col in ["id", "member_id", "loan_id"]:
+    if col in X.columns:
+        X = X.drop(columns=[col])
+
+# -------------------------------------------------
+# 5. TRAIN / TEST SPLIT
+# -------------------------------------------------
+stratify_opt = y if y.value_counts().min() >= 2 else None
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y,
+    test_size=TEST_SIZE,
+    random_state=RANDOM_STATE,
+    stratify=stratify_opt
+)
+
+# -------------------------------------------------
+# 6. PREPROCESSING
+# -------------------------------------------------
+numeric_features = X_train.select_dtypes(include=[np.number]).columns.tolist()
+categorical_features = [c for c in X_train.columns if c not in numeric_features]
+
+numeric_transformer = Pipeline([
+    ("imputer", SimpleImputer(strategy="median")),
+    ("scaler", StandardScaler())
+])
+
+categorical_transformer = Pipeline([
+    ("imputer", SimpleImputer(strategy="most_frequent")),
+    ("onehot", OneHotEncoder(handle_unknown="ignore"))
+])
+
+preprocessor = ColumnTransformer([
+    ("num", numeric_transformer, numeric_features),
+    ("cat", categorical_transformer, categorical_features)
+])
+
+# -------------------------------------------------
+# 7. MODEL PIPELINE
+# -------------------------------------------------
+model = RandomForestClassifier(
+    n_estimators=300,
+    random_state=RANDOM_STATE,
+    class_weight="balanced",
+    n_jobs=-1
+)
+
+pipeline = Pipeline([
+    ("preprocess", preprocessor),
+    ("model", model)
+])
+
+# -------------------------------------------------
+# 8. TRAIN MODEL
+# -------------------------------------------------
+print("Training model...")
+pipeline.fit(X_train, y_train)
+print("Training complete.")
+
+# -------------------------------------------------
+# 9. EVALUATION
+# -------------------------------------------------
+y_pred = pipeline.predict(X_test)
+y_prob = pipeline.predict_proba(X_test)[:, 1]
+
+print("\nClassification Report:")
+print(classification_report(y_test, y_pred))
+
+print("Confusion Matrix:")
+cm = confusion_matrix(y_test, y_pred)
+print(cm)
+
+print("ROC AUC:", roc_auc_score(y_test, y_prob))
+
+# -------------------------------------------------
+# 10. CHARTS
+# -------------------------------------------------
+
+# 🔹 Confusion Matrix Plot
+plt.figure(figsize=(5,4))
+plt.imshow(cm, cmap="Blues")
+plt.title("Confusion Matrix")
+plt.xlabel("Predicted")
+plt.ylabel("Actual")
+plt.colorbar()
+plt.show()
+
+# 🔹 ROC Curve
+RocCurveDisplay.from_predictions(y_test, y_prob)
+plt.title("ROC Curve - Credit Risk Model")
+plt.show()
+
+# 🔹 Feature Importance Bar Chart
+importances = pipeline.named_steps["model"].feature_importances_
+top_idx = np.argsort(importances)[::-1][:15]
+
+plt.figure(figsize=(8,6))
+plt.barh(range(len(top_idx)), importances[top_idx][::-1])
+plt.yticks(range(len(top_idx)), [f"Feature_{i}" for i in top_idx][::-1])
+plt.title("Top Feature Importances")
+plt.show()
+
+# 🔹 Scatter Plot (Risk Probability vs First Numeric Feature)
+if numeric_features:
+    feature = numeric_features[0]
+    plt.figure(figsize=(6,5))
+    plt.scatter(X_test[feature], y_prob, alpha=0.5)
+    plt.xlabel(feature)
+    plt.ylabel("Predicted Delinquency Probability")
+    plt.title(f"Risk Probability vs {feature}")
+    plt.show()
+
+print("\n✅ Pipeline + Charts completed successfully.")
